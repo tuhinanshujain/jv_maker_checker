@@ -27,6 +27,20 @@ Upload JV PDFs. The tool reads each PDF's **Prepared** stamp and its **Reviewed*
 
 Name matching is loose. For example, `omkar.bhagat` matches "Omkar Bhagat", and `B.Vishwasrao` matches "Bhagyashree Vishwasrao".
 
+## Supporting documents report
+
+The second tab checks whether each JV's transactions have supporting documents.
+
+- **Reading the JV:** the tool reads the entry lines from both layouts (Infinium "Proof Input Journals" and the SAP "Upload General Journal Entry" template). Lines in the same journal with the same narration are summarised as one transaction.
+- **Which transactions need support:** expense or income entries, accruals and provisions, and bank, payable or receivable entries. Tax and reclass entries are marked "Not required". The rules are in `backend/support_check.py` (`REQUIRED_CATEGORIES`).
+- **The check:** every page that isn't a JV page counts as a supporting page. The tool looks for each transaction's amounts (each line, and the debit and credit totals, of 100 or more) in those pages' text and in the reviewer's typed notes on the PDF. Where it finds them, it shows the page numbers.
+- **Results:**
+  - **Available:** amounts were found on a supporting page.
+  - **Not available:** support is needed and nothing was found.
+  - **Needs review:** nothing was found, but the JV has scanned pages the tool can't read.
+  - **Not required:** this kind of transaction doesn't need support.
+- **Your review:** you can change any result, one row at a time or for several selected rows, and add a note. Your changes are kept even when the automatic result differs, and the CSV export includes both.
+
 ## Run locally
 
 ```bash
@@ -48,4 +62,4 @@ The browser calls `/api/...` on the same domain, so no service bindings are need
 
 - `backend/`: the FastAPI app (Python dependencies are in `backend/requirements.txt`). `jv_parser.py` reads the stamps, `matching.py` does the check, and `main.py` is the API.
 - `frontend/`: the React app, built with Vite.
-- **Database:** Supabase, with tables `batches`, `batch_people` and `jv_documents`.
+- **Database:** Supabase, with tables `batches`, `batch_people`, `jv_documents` and `jv_transactions`.

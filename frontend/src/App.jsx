@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, json, plural, PW_KEY, setAuthHandler } from './api.js'
 import Uploader from './Uploader.jsx'
 import Logo from './Logo.jsx'
+import SupportReport from './SupportReport.jsx'
 
 function Login({ onDone }) {
   const [pw, setPw] = useState('')
@@ -45,6 +46,8 @@ export default function App() {
   const [batchInfo, setBatchInfo] = useState({ batches: [], unassigned_count: 0, total_count: 0, loaded: false })
   const [docs, setDocs] = useState([])
   const [people, setPeople] = useState([])
+  const [tab, setTab] = useState('maker') // 'maker' | 'support'
+  const [supportDocs, setSupportDocs] = useState([])
   const [toast, setToast] = useState(null)
   const [newBatch, setNewBatch] = useState(null) // { moveIds: [] } when the dialog is open
   const [locked, setLocked] = useState(false)
@@ -60,20 +63,24 @@ export default function App() {
   }
 
   const viewRef = useRef(view)
+  const tabRef = useRef(tab)
   const latestLoad = useRef(0)
   const refresh = async (v = viewRef.current) => {
     const load = ++latestLoad.current
+    const withSupport = tabRef.current === 'support'
     try {
-      const [b, d, p] = await Promise.all([
+      const [b, d, p, s] = await Promise.all([
         api('/batches'),
         api(`/documents?batch=${v}`),
         typeof v === 'number' ? api(`/batches/${v}/people`) : Promise.resolve([]),
+        withSupport ? api(`/support?batch=${v}`) : Promise.resolve(null),
       ])
       // A slower, older load must not overwrite a newer one (e.g. after switching batches).
       if (load !== latestLoad.current) return
       setBatchInfo({ ...b, loaded: true })
       setDocs(d)
       setPeople(p)
+      if (s) setSupportDocs(s)
       if (typeof v === 'number' && !b.batches.some((x) => x.id === v)) open('all')
     } catch (e) {
       if (e.message !== 'Password required.') notify(`Couldn't load data: ${e.message}`, 'error')
@@ -83,6 +90,11 @@ export default function App() {
     viewRef.current = v
     setView(v)
     refresh(v)
+  }
+  const switchTab = (t) => {
+    tabRef.current = t
+    setTab(t)
+    refresh()
   }
   useEffect(() => { refresh() }, [])
 
@@ -104,7 +116,7 @@ export default function App() {
           <span className="topbar-divider" aria-hidden="true" />
           <div>
             <h1>JV Maker-Checker</h1>
-            <p>Checks each JV's Prepared and Reviewed stamps against the approved names for its batch.</p>
+            <p>Checks each JV's preparer and reviewer sign-off, and whether its transactions have supporting documents.</p>
           </div>
         </div>
       </header>
@@ -138,29 +150,44 @@ export default function App() {
               <h2>{title}</h2>
               {batch?.description && <p className="muted">{batch.description}</p>}
             </div>
-            <div className="stats">
-              <Stat label="Documents" value={counts.total} />
-              <Stat label="Matched" value={counts.Matched} tone="ok" />
-              <Stat label="Not matched" value={counts['Not Matched']} tone="bad" />
-              <Stat label="Incomplete" value={counts.Incomplete} tone="warn" />
-            </div>
+            {tab === 'maker' && (
+              <div className="stats">
+                <Stat label="Documents" value={counts.total} />
+                <Stat label="Matched" value={counts.Matched} tone="ok" />
+                <Stat label="Not matched" value={counts['Not Matched']} tone="bad" />
+                <Stat label="Incomplete" value={counts.Incomplete} tone="warn" />
+              </div>
+            )}
           </div>
 
-          {batch && (
+          <nav className="tabs" role="tablist">
+            <button role="tab" aria-selected={tab === 'maker'} className={tab === 'maker' ? 'active' : ''} onClick={() => switchTab('maker')}>
+              Preparer &amp; reviewer check
+            </button>
+            <button role="tab" aria-selected={tab === 'support'} className={tab === 'support' ? 'active' : ''} onClick={() => switchTab('support')}>
+              Supporting documents
+            </button>
+          </nav>
+
+          {tab === 'maker' && batch && (
             <BatchPanel key={`panel-${batch.id}`} batch={batch} people={people} refresh={refresh} notify={notify} afterDelete={() => open('all')} />
           )}
 
           <Uploader ready={batchInfo.loaded} batches={batches} view={view} refresh={refresh} notify={notify} />
 
-          <Documents
-            key={`docs-${view}`}
-            view={view}
-            docs={docs}
-            batches={batches}
-            refresh={refresh}
-            notify={notify}
-            onNewBatch={(ids) => setNewBatch({ moveIds: ids })}
-          />
+          {tab === 'maker' ? (
+            <Documents
+              key={`docs-${view}`}
+              view={view}
+              docs={docs}
+              batches={batches}
+              refresh={refresh}
+              notify={notify}
+              onNewBatch={(ids) => setNewBatch({ moveIds: ids })}
+            />
+          ) : (
+            <SupportReport key={`support-${view}`} docs={supportDocs} refresh={refresh} notify={notify} />
+          )}
         </main>
       </div>
 

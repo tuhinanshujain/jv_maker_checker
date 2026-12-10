@@ -12,6 +12,7 @@ import os
 import re
 import threading
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -20,10 +21,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from supabase import create_client
 
 from jv_parser import parse_jv
+from support_check import CATEGORY_LABELS, analyse
 from matching import evaluate
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -296,33 +299,58 @@ def list_documents(batch: str = "all"):
     return out
 
 
+def _save_transactions(doc_id: int, analysis: dict) -> int:
+    rows = [{**t, "document_id": doc_id, "position": i} for i, t in enumerate(analysis["transactions"])]
+    db.table("jv_transactions").delete().eq("document_id", doc_id).execute()
+    if rows:
+        db.table("jv_transactions").insert(rows).execute()
+    db.table("jv_documents").update({
+        "support_checked": True,
+        "support_pages": analysis["support_pages"],
+        "unreadable_pages": analysis["unreadable_pages"],
+    }).eq("id", doc_id).execute()
+    return len(rows)
+
+
+def _process_upload(data: bytes, file_name: str, batch_id: Optional[int]) -> dict:
+    if not data[:5].startswith(b"%PDF"):
+        return {"file_name": file_name, "error": "Not a PDF file."}
+    try:
+        row = parse_jv(data, file_name)
+    except Exception as e:  # corrupt / encrypted PDFs
+        return {"file_name": file_name, "error": f"Could not read PDF: {e}"}
+
+    dup = db.table("jv_documents").select("id,file_name,support_checked").eq("file_hash", row["file_hash"]).execute().data
+    if dup:
+        if dup[0]["support_checked"]:
+            return {"file_name": file_name, "error": f"Already uploaded (as '{dup[0]['file_name']}')."}
+        # Uploaded before the supporting-document check existed: add the check now.
+        _save_transactions(dup[0]["id"], analyse(data))
+        return {"file_name": file_name, "id": dup[0]["id"], "updated": True}
+
+    row["batch_id"] = batch_id
+    try:
+        saved = db.table("jv_documents").insert(row).execute().data[0]
+    except Exception as e:
+        # Two copies of the same PDF uploaded in parallel: the unique hash wins once.
+        if "duplicate key" in str(e) or "23505" in str(e):
+            return {"file_name": file_name, "error": "Already uploaded (same file in this upload)."}
+        raise
+    try:
+        _save_transactions(saved["id"], analyse(data))
+    except Exception as e:
+        # The maker-checker result is still useful if the transaction read fails.
+        return {"file_name": file_name, "id": saved["id"], "warning": f"Supporting-document check failed: {e}"}
+    return {"file_name": file_name, "id": saved["id"]}
+
+
 @app.post("/api/documents")
 async def upload_documents(files: List[UploadFile] = File(...), batch_id: Optional[int] = Form(None)):
     results = []
     for f in files:
         data = await f.read()
-        if not data[:5].startswith(b"%PDF"):
-            results.append({"file_name": f.filename, "error": "Not a PDF file."})
-            continue
-        try:
-            row = parse_jv(data, f.filename)
-        except Exception as e:  # corrupt / encrypted PDFs
-            results.append({"file_name": f.filename, "error": f"Could not read PDF: {e}"})
-            continue
-        dup = db.table("jv_documents").select("id,file_name").eq("file_hash", row["file_hash"]).execute().data
-        if dup:
-            results.append({"file_name": f.filename, "error": f"Already uploaded (as '{dup[0]['file_name']}')."})
-            continue
-        row["batch_id"] = batch_id
-        try:
-            saved = db.table("jv_documents").insert(row).execute().data[0]
-        except Exception as e:
-            # Two copies of the same PDF uploaded in parallel: the unique hash wins once.
-            if "duplicate key" in str(e) or "23505" in str(e):
-                results.append({"file_name": f.filename, "error": "Already uploaded (same file in this upload)."})
-                continue
-            raise
-        results.append({"file_name": f.filename, "id": saved["id"]})
+        # PDF reading is CPU-heavy: keep it off the event loop.
+        results.append(await run_in_threadpool(_process_upload, data, f.filename, batch_id))
     return results
 
 
@@ -353,6 +381,76 @@ def delete_documents(body: IdList):
     if body.ids:
         db.table("jv_documents").delete().in_("id", body.ids).execute()
     return {"ok": True, "deleted": len(body.ids)}
+
+
+# ---------- Supporting-document report ----------
+
+STATUS_ORDER = ["not_available", "needs_review", "available", "not_required"]
+
+
+def _final_status(t: dict) -> str:
+    return t["manual_status"] or t["auto_status"]
+
+
+@app.get("/api/support")
+def support_report(batch: str = "all"):
+    """JVs with their summarised transactions and the supporting-document status of each."""
+    q = db.table("jv_documents").select(
+        "id,file_name,jv_reference,page_count,batch_id,support_checked,support_pages,unreadable_pages,uploaded_at"
+    ).order("uploaded_at", desc=True)
+    if batch == "none":
+        q = q.is_("batch_id", "null")
+    elif batch != "all":
+        q = q.eq("batch_id", int(batch))
+    docs = q.execute().data
+    ids = [d["id"] for d in docs]
+    txs = []
+    # Fetch in chunks: a JV can have 100+ transactions.
+    for i in range(0, len(ids), 50):
+        txs += db.table("jv_transactions").select("*").in_("document_id", ids[i:i + 50]) \
+            .order("document_id").order("position").limit(10000).execute().data
+    by_doc = defaultdict(list)
+    for t in txs:
+        t["status"] = _final_status(t)
+        t["category_label"] = CATEGORY_LABELS.get(t["category"], t["category"])
+        by_doc[t["document_id"]].append(t)
+    batches = {b["id"]: b["name"] for b in _all_batches()}
+    out = []
+    for d in docs:
+        items = by_doc.get(d["id"], [])
+        counts = {s: sum(t["status"] == s for t in items) for s in STATUS_ORDER}
+        out.append({**d, "batch_name": batches.get(d["batch_id"]), "transactions": items, "counts": counts})
+    return out
+
+
+class ReviewIn(BaseModel):
+    ids: List[int]
+    manual_status: Optional[str] = None  # None = go back to the automatic result
+    note: Optional[str] = None
+
+
+@app.post("/api/transactions/review")
+def review_transactions(body: ReviewIn):
+    if body.manual_status not in (None, "available", "not_available", "not_required"):
+        raise HTTPException(400, "Unknown status.")
+    if not body.ids:
+        return {"ok": True, "updated": 0}
+    changes = {"manual_status": body.manual_status,
+               "reviewed_at": datetime.now(timezone.utc).isoformat() if body.manual_status else None}
+    if body.note is not None:
+        changes["note"] = body.note.strip() or None
+    db.table("jv_transactions").update(changes).in_("id", body.ids).execute()
+    return {"ok": True, "updated": len(body.ids)}
+
+
+class NoteIn(BaseModel):
+    note: str
+
+
+@app.post("/api/transactions/{tx_id}/note")
+def set_note(tx_id: int, body: NoteIn):
+    db.table("jv_transactions").update({"note": body.note.strip() or None}).eq("id", tx_id).execute()
+    return {"ok": True}
 
 
 # ---------- Serve the built React app (production mode) ----------
