@@ -137,13 +137,13 @@ export default function App() {
           </div>
 
           {batch && (
-            <BatchPanel key={batch.id} batch={batch} people={people} refresh={refresh} notify={notify} afterDelete={() => open('all')} />
+            <BatchPanel key={`panel-${batch.id}`} batch={batch} people={people} refresh={refresh} notify={notify} afterDelete={() => open('all')} />
           )}
 
           <Uploader ready={batchInfo.loaded} batches={batches} view={view} refresh={refresh} notify={notify} />
 
           <Documents
-            key={String(view)}
+            key={`docs-${view}`}
             view={view}
             docs={docs}
             batches={batches}
