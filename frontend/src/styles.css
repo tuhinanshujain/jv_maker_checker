@@ -138,3 +138,21 @@ label.inline { display: flex; gap: 8px; align-items: center; font-size: 13px; co
 .dialog p { margin: 0; }
 .dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
 .overlay.solid { background: var(--bg); }
+
+/* ---------- Bulk upload queue ---------- */
+.queue { margin-top: 12px; }
+.queue-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bar { height: 6px; background: #eceff3; border-radius: 999px; margin: 12px 0 4px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width .25s ease; }
+.bar-fill.has-errors { background: linear-gradient(90deg, var(--accent), #c2410c); }
+.queue-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; border-top: 1px solid #eef0f3; }
+.queue-list li { display: grid; grid-template-columns: 110px 1fr auto; gap: 4px 12px; align-items: center; padding: 6px 2px; border-bottom: 1px solid #f2f4f6; font-size: 13px; }
+.q-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-msg { grid-column: 2 / -1; font-size: 12px; }
+.q-msg.error { color: var(--bad); }
+.q-msg.duplicate { color: var(--muted); }
+.q-status { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; justify-self: start; background: #eceff3; color: var(--muted); }
+.q-status.uploading { background: #eef2fd; color: var(--accent); }
+.q-status.done { background: var(--ok-bg); color: var(--ok); }
+.q-status.duplicate { background: #eceff3; color: var(--muted); }
+.q-status.error { background: var(--bad-bg); color: var(--bad); }

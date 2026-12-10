@@ -1,20 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-
-const PW_KEY = 'jv-maker-checker-password'
-let onAuthRequired = () => {}
-
-const api = async (path, opts = {}) => {
-  const headers = { ...(opts.headers || {}), 'X-App-Password': localStorage.getItem(PW_KEY) || '' }
-  const res = await fetch(`/api${path}`, { ...opts, headers })
-  const body = await res.json().catch(() => ({}))
-  if (res.status === 401) {
-    onAuthRequired()
-    throw new Error('Password required.')
-  }
-  if (res.status === 413) throw new Error('File is too large to upload (limit is about 4.5 MB per file).')
-  if (!res.ok) throw new Error(body.detail || `Request failed (${res.status})`)
-  return body
-}
+import { api, json, plural, PW_KEY, setAuthHandler } from './api.js'
+import Uploader from './Uploader.jsx'
 
 function Login({ onDone }) {
   const [pw, setPw] = useState('')
@@ -41,11 +27,6 @@ function Login({ onDone }) {
     </div>
   )
 }
-const json = (method, data) => ({
-  method,
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(data),
-})
 
 const fmt = (iso) =>
   iso
@@ -55,18 +36,17 @@ const fmt = (iso) =>
     : '—'
 
 const personName = (name, display) => display || name || null
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
 
 // view: 'all' | 'none' | batch id (number)
 export default function App() {
   const [view, setView] = useState('all')
-  const [batchInfo, setBatchInfo] = useState({ batches: [], unassigned_count: 0, total_count: 0 })
+  const [batchInfo, setBatchInfo] = useState({ batches: [], unassigned_count: 0, total_count: 0, loaded: false })
   const [docs, setDocs] = useState([])
   const [people, setPeople] = useState([])
   const [toast, setToast] = useState(null)
   const [newBatch, setNewBatch] = useState(null) // { moveIds: [] } when the dialog is open
   const [locked, setLocked] = useState(false)
-  onAuthRequired = () => setLocked(true)
+  setAuthHandler(() => setLocked(true))
 
   const batches = batchInfo.batches
   const batch = typeof view === 'number' ? batches.find((b) => b.id === view) : null
@@ -77,14 +57,15 @@ export default function App() {
     notify.t = setTimeout(() => setToast(null), 6000)
   }
 
-  const refresh = async (v = view) => {
+  const viewRef = useRef(view)
+  const refresh = async (v = viewRef.current) => {
     try {
       const [b, d, p] = await Promise.all([
         api('/batches'),
         api(`/documents?batch=${v}`),
         typeof v === 'number' ? api(`/batches/${v}/people`) : Promise.resolve([]),
       ])
-      setBatchInfo(b)
+      setBatchInfo({ ...b, loaded: true })
       setDocs(d)
       setPeople(p)
       if (typeof v === 'number' && !b.batches.some((x) => x.id === v)) open('all')
@@ -93,6 +74,7 @@ export default function App() {
     }
   }
   const open = (v) => {
+    viewRef.current = v
     setView(v)
     refresh(v)
   }
@@ -157,6 +139,8 @@ export default function App() {
           {batch && (
             <BatchPanel key={batch.id} batch={batch} people={people} refresh={refresh} notify={notify} afterDelete={() => open('all')} />
           )}
+
+          <Uploader ready={batchInfo.loaded} batches={batches} view={view} refresh={refresh} notify={notify} />
 
           <Documents
             key={String(view)}
@@ -445,51 +429,9 @@ function NewBatchDialog({ batches, moveIds, onClose, onCreated, notify }) {
 /* ---------------- Documents ---------------- */
 
 function Documents({ view, docs, batches, refresh, notify, onNewBatch }) {
-  const [busy, setBusy] = useState(false)
-  const [drag, setDrag] = useState(false)
   const [filter, setFilter] = useState('All')
   const [q, setQ] = useState('')
   const [selected, setSelected] = useState(new Set())
-  const [target, setTarget] = useState(typeof view === 'number' ? String(view) : batches[0] ? String(batches[0].id) : '')
-  const input = useRef()
-
-  useEffect(() => {
-    if (!target && batches[0]) setTarget(String(batches[0].id))
-  }, [batches])
-
-  const upload = async (fileList) => {
-    const files = [...fileList].filter((f) => /\.pdf$/i.test(f.name))
-    if (!files.length) return notify('Choose one or more PDF files.', 'error')
-    setBusy(true)
-    try {
-      const res = []
-      for (const [i, f] of files.entries()) {
-        setBusy(`Reading ${i + 1} of ${files.length}: ${f.name}`)
-        const form = new FormData()
-        form.append('files', f)
-        if (target) form.append('batch_id', target)
-        try {
-          res.push(...(await api('/documents', { method: 'POST', body: form })))
-        } catch (e) {
-          res.push({ file_name: f.name, error: e.message })
-        }
-      }
-      const ok = res.filter((r) => !r.error).length
-      const errs = res.filter((r) => r.error)
-      notify(
-        `${plural(ok, 'document')} added.` +
-          (errs.length ? ` Skipped: ${errs.map((e) => `${e.file_name} (${e.error})`).join('; ')}` : ''),
-        errs.length ? 'error' : 'info',
-      )
-      await refresh()
-    } catch (e) {
-      notify(`Upload failed: ${e.message}`, 'error')
-    } finally {
-      setBusy(false)
-      if (input.current) input.current.value = ''
-    }
-  }
-
   const shown = docs.filter(
     (d) =>
       (filter === 'All' || d.status === filter) &&
@@ -559,26 +501,6 @@ function Documents({ view, docs, batches, refresh, notify, onNewBatch }) {
 
   return (
     <section>
-      <div
-        className={`drop ${drag ? 'over' : ''} ${busy ? 'busy' : ''}`}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files) }}
-      >
-        <input ref={input} type="file" accept="application/pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
-        <strong>{busy ? (typeof busy === 'string' ? busy : 'Reading documents…') : 'Drop JV PDFs here'}</strong>
-        <div className="drop-row">
-          <button className="primary" disabled={busy} onClick={() => input.current.click()}>Choose files…</button>
-          <label className="inline">
-            Add to batch
-            <select value={target} onChange={(e) => setTarget(e.target.value)}>
-              {batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              <option value="">Unassigned</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
       <div className="toolbar">
         <div className="filters">
           {['All', 'Matched', 'Not Matched', 'Incomplete'].map((f) => (

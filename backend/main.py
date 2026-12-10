@@ -314,7 +314,14 @@ async def upload_documents(files: List[UploadFile] = File(...), batch_id: Option
             results.append({"file_name": f.filename, "error": f"Already uploaded (as '{dup[0]['file_name']}')."})
             continue
         row["batch_id"] = batch_id
-        saved = db.table("jv_documents").insert(row).execute().data[0]
+        try:
+            saved = db.table("jv_documents").insert(row).execute().data[0]
+        except Exception as e:
+            # Two copies of the same PDF uploaded in parallel: the unique hash wins once.
+            if "duplicate key" in str(e) or "23505" in str(e):
+                results.append({"file_name": f.filename, "error": "Already uploaded (same file in this upload)."})
+                continue
+            raise
         results.append({"file_name": f.filename, "id": saved["id"]})
     return results
 

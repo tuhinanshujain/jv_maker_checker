@@ -11,6 +11,13 @@ Upload JV PDFs. The tool reads each PDF's **Prepared** stamp and its **Reviewed*
   - The CSV or Excel file needs either `Name`, `Role` and `Designation` columns, or a `Preparer` column and a `Reviewer` column.
 - **Deleting a batch:** this removes the batch's names. Its documents move to "Unassigned"; they aren't deleted.
 
+## Bulk upload
+
+- **What you can add:** drop or choose any mix of PDFs, folders (subfolders included) and ZIP files. PDFs inside ZIPs are extracted in the browser, and files that aren't PDFs are skipped.
+- **Speed:** files upload 4 at a time.
+- **Progress:** a progress list shows each file as Added, Already in tool (same PDF uploaded before) or Failed. Use "Retry failed" to try the failures again.
+- **Leaving the page section:** you can switch batches while an upload runs; it keeps going.
+
 ## Results
 
 - **Matched:** the preparer and reviewer are both approved in the batch.
