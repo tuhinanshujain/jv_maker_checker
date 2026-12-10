@@ -37,16 +37,15 @@ Then open http://localhost:8000. Supabase settings go in `backend/.env` (see `ba
 
 ## Deploy (Vercel)
 
-- **How it's set up:** `vercel.json` builds the React app from `frontend/`. Requests to `/api/*` go to the Python function in `api/index.py`, which loads the FastAPI app from `backend/`.
-- **Environment variables to set in Vercel:**
-  - `SUPABASE_URL`
-  - `SUPABASE_KEY`
-  - `APP_PASSWORD`: the team password. Every API call requires it.
-- **Upload limit:** Vercel caps each upload at about 4.5 MB. The app uploads PDFs one at a time, so this limit applies to each file.
+The repo deploys as a Vercel project with two services (see `vercel.json`):
+
+- **`backend`**: the FastAPI app in `backend/` (`main:app`), on Python 3.12. It's public at `/api/*` and receives the full path, for example `/api/documents`.
+- **`frontend`**: the Vite build of `frontend/`. It serves every other path.
+
+The browser calls `/api/...` on the same domain, so no service bindings are needed. Set these environment variables in the Vercel project: `SUPABASE_URL`, `SUPABASE_KEY` and `APP_PASSWORD`.
 
 ## Layout
 
-- `backend/`: the FastAPI app. `jv_parser.py` reads the stamps, `matching.py` does the check, and `main.py` is the API.
+- `backend/`: the FastAPI app (Python dependencies are in `backend/requirements.txt`). `jv_parser.py` reads the stamps, `matching.py` does the check, and `main.py` is the API.
 - `frontend/`: the React app, built with Vite.
-- `api/index.py`: the Vercel entry point.
 - **Database:** Supabase, with tables `batches`, `batch_people` and `jv_documents`.
