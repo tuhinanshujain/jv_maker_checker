@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, json, plural, PW_KEY, setAuthHandler } from './api.js'
 import Uploader from './Uploader.jsx'
+import Logo from './Logo.jsx'
 
 function Login({ onDone }) {
   const [pw, setPw] = useState('')
@@ -17,7 +18,8 @@ function Login({ onDone }) {
   }
   return (
     <div className="overlay solid">
-      <form className="dialog" onSubmit={submit}>
+      <form className="dialog login" onSubmit={submit}>
+        <Logo color="#000" height={26} />
         <h3>JV Maker-Checker</h3>
         <p className="muted">Enter the team password to continue.</p>
         <label>Password<input type="password" autoFocus value={pw} onChange={(e) => { setPw(e.target.value); setError('') }} /></label>
@@ -58,13 +60,17 @@ export default function App() {
   }
 
   const viewRef = useRef(view)
+  const latestLoad = useRef(0)
   const refresh = async (v = viewRef.current) => {
+    const load = ++latestLoad.current
     try {
       const [b, d, p] = await Promise.all([
         api('/batches'),
         api(`/documents?batch=${v}`),
         typeof v === 'number' ? api(`/batches/${v}/people`) : Promise.resolve([]),
       ])
+      // A slower, older load must not overwrite a newer one (e.g. after switching batches).
+      if (load !== latestLoad.current) return
       setBatchInfo({ ...b, loaded: true })
       setDocs(d)
       setPeople(p)
@@ -92,10 +98,14 @@ export default function App() {
 
   return (
     <div className="app">
-      <header>
-        <div>
-          <h1>JV Maker-Checker</h1>
-          <p className="muted">Checks each JV's Prepared and Reviewed stamps against the approved names for its batch.</p>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <Logo />
+          <span className="topbar-divider" aria-hidden="true" />
+          <div>
+            <h1>JV Maker-Checker</h1>
+            <p>Checks each JV's Prepared and Reviewed stamps against the approved names for its batch.</p>
+          </div>
         </div>
       </header>
 

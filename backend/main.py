@@ -363,4 +363,7 @@ if DIST.exists():
 
     @app.get("/{path:path}")
     def spa(path: str):
+        file = (DIST / path).resolve()
+        if path and file.is_file() and DIST.resolve() in file.parents:
+            return FileResponse(file)  # e.g. favicon.svg
         return FileResponse(DIST / "index.html")
