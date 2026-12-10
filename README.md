@@ -1,0 +1,45 @@
+# JV Maker-Checker
+
+Upload JV PDFs. The tool reads each PDF's **Prepared** stamp and its **Reviewed** or **Approved** stamp, and checks those names against the approved preparers and reviewers for the document's **batch**.
+
+## Batches
+
+- **Approved names:** each batch has its own list of approved preparers (makers) and reviewers (checkers). A designation is optional.
+- **The check:** a document matches when its preparer is an approved preparer in its batch, its reviewer is an approved reviewer, and the two are different people.
+- **Adding documents:** when you upload, you choose which batch the files go into. To change it later, use the Batch dropdown on a document's row, or tick several documents and choose "Move to batch…". The list also offers "+ New batch…" for a set of documents that needs different names.
+- **Adding names:** type them in one at a time, import a CSV or Excel file, or paste text. For pasted text, names written as `Name (Designation)` are picked up, and names after the word "reviewed" become reviewers.
+  - The CSV or Excel file needs either `Name`, `Role` and `Designation` columns, or a `Preparer` column and a `Reviewer` column.
+- **Deleting a batch:** this removes the batch's names. Its documents move to "Unassigned"; they aren't deleted.
+
+## Results
+
+- **Matched:** the preparer and reviewer are both approved in the batch.
+- **Not matched:** the reason is shown. Either a name isn't approved in the batch, or one person both prepared and reviewed the JV.
+- **Incomplete:** a stamp is missing, or the document isn't in a batch.
+- **Warning:** the Reviewed stamp is time-stamped earlier than the Prepared stamp.
+
+Name matching is loose. For example, `omkar.bhagat` matches "Omkar Bhagat", and `B.Vishwasrao` matches "Bhagyashree Vishwasrao".
+
+## Run locally
+
+```bash
+./start.sh
+```
+
+Then open http://localhost:8000. Supabase settings go in `backend/.env` (see `backend/.env.example`).
+
+## Deploy (Vercel)
+
+- **How it's set up:** `vercel.json` builds the React app from `frontend/`. Requests to `/api/*` go to the Python function in `api/index.py`, which loads the FastAPI app from `backend/`.
+- **Environment variables to set in Vercel:**
+  - `SUPABASE_URL`
+  - `SUPABASE_KEY`
+  - `APP_PASSWORD`: the team password. Every API call requires it.
+- **Upload limit:** Vercel caps each upload at about 4.5 MB. The app uploads PDFs one at a time, so this limit applies to each file.
+
+## Layout
+
+- `backend/`: the FastAPI app. `jv_parser.py` reads the stamps, `matching.py` does the check, and `main.py` is the API.
+- `frontend/`: the React app, built with Vite.
+- `api/index.py`: the Vercel entry point.
+- **Database:** Supabase, with tables `batches`, `batch_people` and `jv_documents`.
