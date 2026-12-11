@@ -26,7 +26,7 @@ function Stat({ label, value, tone = '' }) {
   )
 }
 
-export default function SupportReport({ docs, refresh, notify }) {
+export default function SupportReport({ docs, refresh, notify, patch }) {
   const [filter, setFilter] = useState('issues')
   const [q, setQ] = useState('')
   const [open, setOpen] = useState({}) // doc id -> bool (undefined = default)
@@ -67,22 +67,24 @@ export default function SupportReport({ docs, refresh, notify }) {
   }
 
   const review = async (ids, manual_status) => {
+    patch(ids, { manual_status })
+    setSelected(new Set())
     try {
       await api('/transactions/review', json('POST', { ids, manual_status }))
-      setSelected(new Set())
-      await refresh()
     } catch (e) {
       notify(`Couldn't save: ${e.message}`, 'error')
+      refresh() // put back what the server has
     }
   }
 
   const saveNote = async (t, note) => {
     if ((t.note || '') === note.trim()) return
+    patch([t.id], { note: note.trim() || null })
     try {
       await api(`/transactions/${t.id}/note`, json('POST', { note }))
-      await refresh()
     } catch (e) {
       notify(`Couldn't save the note: ${e.message}`, 'error')
+      refresh()
     }
   }
 

@@ -14,8 +14,6 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Optional
 
-import pdfplumber
-from pypdf import PdfReader
 
 AMOUNT_WORD = re.compile(r"^-?[\d,]*\d\.\d{2}-?$")
 NUMBER_IN_TEXT = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d])")
@@ -160,6 +158,7 @@ def categorise(lines: list[dict]) -> str:
 
 
 def _support_numbers(pdf_bytes: bytes, support_pages: dict) -> dict:
+    from pypdf import PdfReader
     """value -> set of page numbers where that number appears as evidence."""
     texts = list(support_pages.items())
     reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -179,6 +178,7 @@ def _support_numbers(pdf_bytes: bytes, support_pages: dict) -> dict:
 
 
 def analyse(pdf_bytes: bytes) -> dict:
+    import pdfplumber
     lines, support_pages, unreadable = [], {}, []
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page in pdf.pages:

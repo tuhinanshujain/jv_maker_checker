@@ -18,15 +18,16 @@ from typing import List, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from supabase import create_client
 
-from jv_parser import parse_jv
-from support_check import CATEGORY_LABELS, analyse
 from matching import evaluate
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -48,6 +49,7 @@ class _ThreadLocalDB:
 db = _ThreadLocalDB()
 
 app = FastAPI(title="JV Maker-Checker")
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"], allow_headers=["*"])
 
 ROLES = ("preparer", "reviewer")
@@ -70,6 +72,27 @@ def session():
     return {"ok": True, "password_required": bool(APP_PASSWORD)}
 
 
+PAGE = 1000
+_pool = ThreadPoolExecutor(max_workers=8)
+
+
+def _fetch_all(make_query) -> list[dict]:
+    """Run a query page by page: Supabase caps each response at 1000 rows."""
+    rows, start = [], 0
+    while True:
+        page = make_query().range(start, start + PAGE - 1).execute().data
+        rows += page
+        if len(page) < PAGE:
+            return rows
+        start += PAGE
+
+
+def _parallel(**jobs):
+    """Run independent database queries at the same time; returns {name: result}."""
+    futures = {k: _pool.submit(f) for k, f in jobs.items()}
+    return {k: f.result() for k, f in futures.items()}
+
+
 def _all_batches() -> list[dict]:
     return db.table("batches").select("*").order("created_at").execute().data
 
@@ -81,7 +104,7 @@ def _people_by_batch(batch_ids=None) -> dict:
             return {}
         q = q.in_("batch_id", list(batch_ids))
     grouped = defaultdict(list)
-    for p in q.execute().data:
+    for p in q.limit(PAGE).execute().data:
         grouped[p["batch_id"]].append(p)
     return grouped
 
@@ -99,11 +122,8 @@ class BatchPatch(BaseModel):
     description: Optional[str] = None
 
 
-@app.get("/api/batches")
-def list_batches():
-    batches = _all_batches()
-    people = _people_by_batch()
-    docs = db.table("jv_documents").select("batch_id").execute().data
+def _batch_summary(batches, people, docs) -> dict:
+    batches = [dict(b) for b in batches]
     doc_counts = defaultdict(int)
     for d in docs:
         doc_counts[d["batch_id"]] += 1
@@ -113,6 +133,16 @@ def list_batches():
         b["reviewer_count"] = sum(p["role"] == "reviewer" for p in ppl)
         b["document_count"] = doc_counts.get(b["id"], 0)
     return {"batches": batches, "unassigned_count": doc_counts.get(None, 0), "total_count": len(docs)}
+
+
+def _doc_batch_ids():
+    return _fetch_all(lambda: db.table("jv_documents").select("batch_id").order("id"))
+
+
+@app.get("/api/batches")
+def list_batches():
+    r = _parallel(batches=_all_batches, people=_people_by_batch, docs=_doc_batch_ids)
+    return _batch_summary(r["batches"], r["people"], r["docs"])
 
 
 @app.post("/api/batches")
@@ -281,22 +311,33 @@ def parse_names(body: TextIn):
 
 # ---------- Documents ----------
 
-@app.get("/api/documents")
-def list_documents(batch: str = "all"):
+def _filter_batch(q, batch: str, column: str = "batch_id"):
     """batch = 'all' | 'none' (unassigned) | <batch id>"""
-    q = db.table("jv_documents").select("*").order("uploaded_at", desc=True)
     if batch == "none":
-        q = q.is_("batch_id", "null")
-    elif batch != "all":
-        q = q.eq("batch_id", int(batch))
-    docs = q.execute().data
-    batches = {b["id"]: b for b in _all_batches()}
-    people = _people_by_batch({d["batch_id"] for d in docs if d["batch_id"]})
+        return q.is_(column, "null")
+    if batch != "all":
+        return q.eq(column, int(batch))
+    return q
+
+
+def _view_documents(batch: str):
+    return _fetch_all(lambda: _filter_batch(
+        db.table("jv_documents").select("*").order("uploaded_at", desc=True).order("id"), batch))
+
+
+def _evaluated(docs, batches, people) -> list[dict]:
+    batches = {b["id"]: b for b in batches}
     out = []
     for d in docs:
         b = batches.get(d["batch_id"])
         out.append({**d, "batch_name": b and b["name"], **evaluate(d, b, people.get(d["batch_id"], []))})
     return out
+
+
+@app.get("/api/documents")
+def list_documents(batch: str = "all"):
+    r = _parallel(docs=lambda: _view_documents(batch), batches=_all_batches, people=_people_by_batch)
+    return _evaluated(r["docs"], r["batches"], r["people"])
 
 
 def _save_transactions(doc_id: int, analysis: dict) -> int:
@@ -313,6 +354,8 @@ def _save_transactions(doc_id: int, analysis: dict) -> int:
 
 
 def _process_upload(data: bytes, file_name: str, batch_id: Optional[int]) -> dict:
+    from jv_parser import parse_jv
+    from support_check import analyse
     if not data[:5].startswith(b"%PDF"):
         return {"file_name": file_name, "error": "Not a PDF file."}
     try:
@@ -392,34 +435,66 @@ def _final_status(t: dict) -> str:
     return t["manual_status"] or t["auto_status"]
 
 
-@app.get("/api/support")
-def support_report(batch: str = "all"):
-    """JVs with their summarised transactions and the supporting-document status of each."""
-    q = db.table("jv_documents").select(
-        "id,file_name,jv_reference,page_count,batch_id,support_checked,support_pages,unreadable_pages,uploaded_at"
-    ).order("uploaded_at", desc=True)
-    if batch == "none":
-        q = q.is_("batch_id", "null")
-    elif batch != "all":
-        q = q.eq("batch_id", int(batch))
-    docs = q.execute().data
-    ids = [d["id"] for d in docs]
-    txs = []
-    # Fetch in chunks: a JV can have 100+ transactions.
-    for i in range(0, len(ids), 50):
-        txs += db.table("jv_transactions").select("*").in_("document_id", ids[i:i + 50]) \
-            .order("document_id").order("position").limit(10000).execute().data
+CATEGORY_LABELS = {
+    "expense": "Expense / income",
+    "accrual": "Accrual / provision",
+    "bank": "Bank, payables & receivables",
+    "tax_reclass": "Tax / reclass",
+    "other": "Other",
+}
+TX_COLUMNS = ("id,document_id,position,journal,journal_desc,narration,line_count,debit_total,credit_total,lines,"
+              "category,support_required,auto_status,evidence_pages,evidence_amounts,manual_status,note")
+
+
+def _view_transactions(batch: str):
+    def query():
+        q = db.table("jv_transactions").select(TX_COLUMNS + (",jv_documents!inner(batch_id)" if batch != "all" else ""))
+        return _filter_batch(q, batch, "jv_documents.batch_id").order("document_id").order("position")
+    rows = _fetch_all(query)
+    for t in rows:
+        t.pop("jv_documents", None)
+    return rows
+
+
+def _support(docs, txs, batches) -> list[dict]:
     by_doc = defaultdict(list)
     for t in txs:
         t["status"] = _final_status(t)
         t["category_label"] = CATEGORY_LABELS.get(t["category"], t["category"])
         by_doc[t["document_id"]].append(t)
-    batches = {b["id"]: b["name"] for b in _all_batches()}
+    names = {b["id"]: b["name"] for b in batches}
+    keep = ("id", "file_name", "jv_reference", "page_count", "batch_id", "support_checked",
+            "support_pages", "unreadable_pages", "uploaded_at")
     out = []
     for d in docs:
         items = by_doc.get(d["id"], [])
         counts = {s: sum(t["status"] == s for t in items) for s in STATUS_ORDER}
-        out.append({**d, "batch_name": batches.get(d["batch_id"]), "transactions": items, "counts": counts})
+        out.append({**{k: d[k] for k in keep}, "batch_name": names.get(d["batch_id"]), "transactions": items, "counts": counts})
+    return out
+
+
+@app.get("/api/support")
+def support_report(batch: str = "all"):
+    """JVs with their summarised transactions and the supporting-document status of each."""
+    r = _parallel(docs=lambda: _view_documents(batch), txs=lambda: _view_transactions(batch), batches=_all_batches)
+    return _support(r["docs"], r["txs"], r["batches"])
+
+
+@app.get("/api/overview")
+def overview(batch: str = "all", support: bool = False):
+    """Everything one screen needs, in one request, with the database queries run in parallel."""
+    jobs = dict(batches=_all_batches, people=_people_by_batch, counts=_doc_batch_ids,
+                docs=lambda: _view_documents(batch))
+    if support:
+        jobs["txs"] = lambda: _view_transactions(batch)
+    r = _parallel(**jobs)
+    out = {
+        "batch_info": _batch_summary(r["batches"], r["people"], r["counts"]),
+        "documents": _evaluated(r["docs"], r["batches"], r["people"]),
+        "people": r["people"].get(int(batch), []) if batch not in ("all", "none") else [],
+    }
+    if support:
+        out["support"] = _support(r["docs"], r["txs"], r["batches"])
     return out
 
 

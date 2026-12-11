@@ -69,18 +69,15 @@ export default function App() {
     const load = ++latestLoad.current
     const withSupport = tabRef.current === 'support'
     try {
-      const [b, d, p, s] = await Promise.all([
-        api('/batches'),
-        api(`/documents?batch=${v}`),
-        typeof v === 'number' ? api(`/batches/${v}/people`) : Promise.resolve([]),
-        withSupport ? api(`/support?batch=${v}`) : Promise.resolve(null),
-      ])
+      // One request for the whole screen: the server runs its database queries in parallel.
+      const r = await api(`/overview?batch=${v}${withSupport ? '&support=true' : ''}`)
       // A slower, older load must not overwrite a newer one (e.g. after switching batches).
       if (load !== latestLoad.current) return
+      const b = r.batch_info
       setBatchInfo({ ...b, loaded: true })
-      setDocs(d)
-      setPeople(p)
-      if (s) setSupportDocs(s)
+      setDocs(r.documents)
+      setPeople(r.people)
+      if (r.support) setSupportDocs(r.support)
       if (typeof v === 'number' && !b.batches.some((x) => x.id === v)) open('all')
     } catch (e) {
       if (e.message !== 'Password required.') notify(`Couldn't load data: ${e.message}`, 'error')
@@ -91,6 +88,21 @@ export default function App() {
     setView(v)
     refresh(v)
   }
+  // Show a change to transactions straight away; the server copy follows in the background.
+  const patchTransactions = (ids, changes) => {
+    const set = new Set(ids)
+    setSupportDocs((all) => all.map((d) => {
+      if (!d.transactions.some((t) => set.has(t.id))) return d
+      const transactions = d.transactions.map((t) => {
+        if (!set.has(t.id)) return t
+        const next = { ...t, ...changes }
+        return { ...next, status: next.manual_status || next.auto_status }
+      })
+      const counts = Object.fromEntries(Object.keys(d.counts).map((k) => [k, transactions.filter((t) => t.status === k).length]))
+      return { ...d, transactions, counts }
+    }))
+  }
+
   const switchTab = (t) => {
     tabRef.current = t
     setTab(t)
@@ -186,7 +198,7 @@ export default function App() {
               onNewBatch={(ids) => setNewBatch({ moveIds: ids })}
             />
           ) : (
-            <SupportReport key={`support-${view}`} docs={supportDocs} refresh={refresh} notify={notify} />
+            <SupportReport key={`support-${view}`} docs={supportDocs} refresh={refresh} notify={notify} patch={patchTransactions} />
           )}
         </main>
       </div>
