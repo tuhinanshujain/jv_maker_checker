@@ -3,6 +3,18 @@ import { api, json, plural, PW_KEY, setAuthHandler } from './api.js'
 import Uploader from './Uploader.jsx'
 import Logo from './Logo.jsx'
 import SupportReport from './SupportReport.jsx'
+import Overall, { overallResult } from './Overall.jsx'
+
+const APP_NAME = 'Automated Control Testing'
+const CONTROLS = [
+  {
+    id: 'jv',
+    name: 'Journal Voucher control',
+    statement:
+      'Each journal voucher is prepared by an authorised preparer and reviewed by an authorised reviewer, ' +
+      'evidenced by signature stamps, and is supported by appropriate supporting documents.',
+  },
+]
 
 function Login({ onDone }) {
   const [pw, setPw] = useState('')
@@ -21,7 +33,7 @@ function Login({ onDone }) {
     <div className="overlay solid">
       <form className="dialog login" onSubmit={submit}>
         <Logo color="#000" height={26} />
-        <h3>JV Maker-Checker</h3>
+        <h3>{APP_NAME}</h3>
         <p className="muted">Enter the team password to continue.</p>
         <label>Password<input type="password" autoFocus value={pw} onChange={(e) => { setPw(e.target.value); setError('') }} /></label>
         {error && <div className="issue">{error}</div>}
@@ -46,7 +58,9 @@ export default function App() {
   const [batchInfo, setBatchInfo] = useState({ batches: [], unassigned_count: 0, total_count: 0, loaded: false })
   const [docs, setDocs] = useState([])
   const [people, setPeople] = useState([])
-  const [tab, setTab] = useState('maker') // 'maker' | 'support'
+  const [tab, setTab] = useState('overall') // 'overall' | 'maker' | 'support'
+  const [controlId, setControlId] = useState('')
+  const control = CONTROLS.find((c) => c.id === controlId)
   const [supportDocs, setSupportDocs] = useState([])
   const [toast, setToast] = useState(null)
   const [newBatch, setNewBatch] = useState(null) // { moveIds: [] } when the dialog is open
@@ -67,10 +81,9 @@ export default function App() {
   const latestLoad = useRef(0)
   const refresh = async (v = viewRef.current) => {
     const load = ++latestLoad.current
-    const withSupport = tabRef.current === 'support'
     try {
       // One request for the whole screen: the server runs its database queries in parallel.
-      const r = await api(`/overview?batch=${v}${withSupport ? '&support=true' : ''}`)
+      const r = await api(`/overview?batch=${v}&support=true`)
       // A slower, older load must not overwrite a newer one (e.g. after switching batches).
       if (load !== latestLoad.current) return
       const b = r.batch_info
@@ -110,11 +123,15 @@ export default function App() {
   }
   useEffect(() => { refresh() }, [])
 
+  const samples = useMemo(() => {
+    const support = new Map(supportDocs.map((s) => [s.id, s]))
+    return docs.map((d) => ({ doc: d, support: support.get(d.id), ...overallResult(d, support.get(d.id)) }))
+  }, [docs, supportDocs])
   const counts = useMemo(() => {
-    const c = { total: docs.length, Matched: 0, 'Not Matched': 0, Incomplete: 0 }
-    docs.forEach((d) => (c[d.status] += 1))
+    const c = { total: samples.length, Passed: 0, Failed: 0, 'Pending review': 0 }
+    samples.forEach((x) => (c[x.result] += 1))
     return c
-  }, [docs])
+  }, [samples])
 
   if (locked) return <Login onDone={() => { setLocked(false); refresh() }} />
 
@@ -126,14 +143,22 @@ export default function App() {
         <div className="topbar-inner">
           <Logo />
           <span className="topbar-divider" aria-hidden="true" />
-          <div>
-            <h1>JV Maker-Checker</h1>
-            <p>Checks each JV's preparer and reviewer sign-off, and whether its transactions have supporting documents.</p>
-          </div>
+          <h1>{APP_NAME}</h1>
         </div>
       </header>
 
-      <div className="layout">
+      <section className={`control-picker card ${control ? '' : 'start'}`}>
+        <label htmlFor="control-select">Control</label>
+        <select id="control-select" value={controlId} onChange={(e) => setControlId(e.target.value)}>
+          <option value="" disabled>Select a control…</option>
+          {CONTROLS.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        {control
+          ? <p className="control-statement"><b>Control statement:</b> {control.statement}</p>
+          : <p className="muted">Choose the control you want to test to begin.</p>}
+      </section>
+
+      {control && <div className="layout">
         <aside>
           <button className={`side-item ${view === 'all' ? 'active' : ''}`} onClick={() => open('all')}>
             <span>All documents</span><span className="count">{batchInfo.total_count}</span>
@@ -162,17 +187,18 @@ export default function App() {
               <h2>{title}</h2>
               {batch?.description && <p className="muted">{batch.description}</p>}
             </div>
-            {tab === 'maker' && (
-              <div className="stats">
-                <Stat label="Documents" value={counts.total} />
-                <Stat label="Matched" value={counts.Matched} tone="ok" />
-                <Stat label="Not matched" value={counts['Not Matched']} tone="bad" />
-                <Stat label="Incomplete" value={counts.Incomplete} tone="warn" />
-              </div>
-            )}
+            <div className="stats">
+              <Stat label="Samples" value={counts.total} />
+              <Stat label="Passed" value={counts.Passed} tone="ok" />
+              <Stat label="Failed" value={counts.Failed} tone="bad" />
+              {counts['Pending review'] > 0 && <Stat label="Pending review" value={counts['Pending review']} tone="warn" />}
+            </div>
           </div>
 
           <nav className="tabs" role="tablist">
+            <button role="tab" aria-selected={tab === 'overall'} className={tab === 'overall' ? 'active' : ''} onClick={() => switchTab('overall')}>
+              Overall result
+            </button>
             <button role="tab" aria-selected={tab === 'maker'} className={tab === 'maker' ? 'active' : ''} onClick={() => switchTab('maker')}>
               Preparer &amp; reviewer check
             </button>
@@ -187,7 +213,8 @@ export default function App() {
 
           <Uploader ready={batchInfo.loaded} batches={batches} view={view} refresh={refresh} notify={notify} />
 
-          {tab === 'maker' ? (
+          {tab === 'overall' && <Overall samples={samples} onOpen={switchTab} />}
+          {tab === 'maker' && (
             <Documents
               key={`docs-${view}`}
               view={view}
@@ -197,11 +224,12 @@ export default function App() {
               notify={notify}
               onNewBatch={(ids) => setNewBatch({ moveIds: ids })}
             />
-          ) : (
+          )}
+          {tab === 'support' && (
             <SupportReport key={`support-${view}`} docs={supportDocs} refresh={refresh} notify={notify} patch={patchTransactions} />
           )}
         </main>
-      </div>
+      </div>}
 
       {newBatch && (
         <NewBatchDialog

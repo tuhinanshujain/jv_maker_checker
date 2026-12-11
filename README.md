@@ -1,4 +1,4 @@
-# JV Maker-Checker
+# Automated Control Testing
 
 Upload JV PDFs. The tool reads each PDF's **Prepared** stamp and its **Reviewed** or **Approved** stamp, and checks those names against the approved preparers and reviewers for the document's **batch**.
 
